@@ -1,4 +1,5 @@
 import os
+import httpx
 from qdrant_client import QdrantClient
 from qdrant_client.models import VectorParams, SparseVectorParams, Distance
 
@@ -26,7 +27,13 @@ def get_qdrant_client() -> QdrantClient:
     if not qdrant_url or not qdrant_api_key:
         raise ValueError("❌ QDRANT_URL and QDRANT_API_KEY must be set in Streamlit secrets or your .env file.")
 
-    return QdrantClient(url=qdrant_url, api_key=qdrant_api_key)
+    return QdrantClient(
+        url=qdrant_url,
+        api_key=qdrant_api_key,
+        prefer_grpc=False,
+        timeout=30,
+        limits=httpx.Limits(max_connections=10, max_keepalive_connections=0),
+    )
 
 def init_collection(client: QdrantClient):
     """Ensures the hybrid collection exists on Qdrant Cloud and has required payload indexes."""

@@ -2,15 +2,19 @@ import os
 from google import genai
 
 class collegeChunkClassifier:
-    def __init__(self):
+    def __init__(self, client=None):
         """
         Lightweight API-based classifier. 
         Uses Gemini Flash instead of heavy local transformer models to stay under 1GB RAM.
         """
         print(" Loading Lightweight API Classifier...")
-      
-        self.client = genai.Client()
-        self.labels = ["placements", "Hostel", "Fees", "Syllabus", "Courses", "Academics"]
+
+        if client is not None:
+            self.client = client
+        else:
+            api_key = os.getenv("GEMINI_API_KEY")
+            self.client = genai.Client(api_key=api_key) if api_key else genai.Client()
+        self.labels = ["Placements", "Hostel", "Fees", "Syllabus", "Courses", "Academics"]
 
     def predict_category(self, chunk_text: str) -> str:
         try:

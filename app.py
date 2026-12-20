@@ -1,5 +1,8 @@
 import streamlit as st
 import os
+import time
+import traceback
+import httpx
 from google.genai import Client
 from google.genai import types
 from dotenv import load_dotenv
@@ -27,6 +30,17 @@ st.markdown("""
 st.markdown('<div class="main-header">🎓 GL Bajaj College Smart RAG Chatbot</div>', unsafe_allow_html=True)
 st.markdown('<div class="sub-header">Instant, verified answers regarding courses, admissions, and campus regulations.</div>', unsafe_allow_html=True)
 
+def _is_connection_reset_error(exc: Exception) -> bool:
+    if isinstance(exc, (ConnectionResetError, BrokenPipeError, httpx.TransportError)):
+        return True
+    if isinstance(exc, OSError) and getattr(exc, "errno", None) in (104, 110, 32):
+        return True
+    msg = str(exc).lower()
+    return any(
+        token in msg
+        for token in ("connection reset by peer", "errno 104", "server disconnected", "broken pipe")
+    )
+
 @st.cache_resource
 def initialize_core_components():
     """Initializes the Gemini Client and RAG modules once and caches them."""
@@ -41,12 +55,12 @@ def initialize_core_components():
     
 
     retriever = CollegeKnowledgeRetriever()
-    classifier = collegeChunkClassifier()
+    classifier = collegeChunkClassifier(client=genai_client)
     
-    return genai_client, retriever, classifier
+    return genai_client, api_key, retriever, classifier
 
 try:
-    client, retriever, classifier = initialize_core_components()
+    client, gemini_api_key, retriever, classifier = initialize_core_components()
 except Exception as e:
     st.error(f"Failed to load core database or models: {str(e)}")
     st.stop()
@@ -71,11 +85,12 @@ if user_query := st.chat_input("Ask about admissions, fees, courses, or timings.
         response_placeholder = st.empty()
         
         with st.spinner("Analyzing campus knowledge base..."):
+            current_step = "Query classification"
             try:
                 
                 query_intent = classifier.predict_category(user_query)
                 
-              
+                current_step = "Qdrant vector search"
                 retrieved_docs = retriever.search_knowledge_base(user_query, target_category=query_intent)
                 context_str = "\n\n".join(retrieved_docs) if retrieved_docs else "No specific context found."
         
@@ -88,16 +103,28 @@ if user_query := st.chat_input("Ask about admissions, fees, courses, or timings.
                 
                 user_content = f"Context Material:\n{context_str}\n\nUser Question: {user_query}"
                 
-                
-                response = client.models.generate_content(
-                    model='gemini-3.5-flash-lite',
-                    contents=user_content,
-                    config=types.GenerateContentConfig(
-                        system_instruction=system_instruction,
-                        temperature=0.3, 
-                        max_output_tokens=2000
-                    )
-                )
+                current_step = "Gemini response generation"
+                active_client = client
+                response = None
+                for attempt in range(1, 4):
+                    try:
+                        response = active_client.models.generate_content(
+                            model='gemini-3.5-flash-lite',
+                            contents=user_content,
+                            config=types.GenerateContentConfig(
+                                system_instruction=system_instruction,
+                                temperature=0.3, 
+                                max_output_tokens=2000
+                            )
+                        )
+                        break
+                    except Exception as api_error:
+                        if attempt < 3 and _is_connection_reset_error(api_error):
+                            print(f"Gemini connection reset (attempt {attempt}/3): {api_error}. Retrying with fresh client...")
+                            time.sleep(attempt)
+                            active_client = Client(api_key=gemini_api_key)
+                            continue
+                        raise
                 
                 assistant_response = response.text
                 response_placeholder.markdown(assistant_response)
@@ -107,6 +134,7 @@ if user_query := st.chat_input("Ask about admissions, fees, courses, or timings.
                 st.session_state.messages.append({"role": "assistant", "content": assistant_response})
                 
             except Exception as error:
-                error_msg = f"An execution boundary error occurred: {str(error)}"
+                traceback.print_exc()
+                error_msg = f"An execution boundary error occurred during **{current_step}**: {str(error)}"
                 response_placeholder.markdown(error_msg)
                 st.session_state.messages.append({"role": "assistant", "content": error_msg})
